@@ -419,6 +419,63 @@ fn analyze_word_pair(word1: &str, word2: &str, words: &[String]) -> f64 {
     total_remaining as f64 / (words.len() - 2) as f64
 }
 
+fn analyze_word_pair_ultra_fast(word1_idx: usize, word2_idx: usize, index: &WordIndex) -> f64 {
+    let mut scenario_counts = HashMap::new();
+    let word1_info = &index.words[word1_idx];
+    let word2_info = &index.words[word2_idx];
+    
+    for (answer_idx, answer_info) in index.words.iter().enumerate() {
+        if answer_idx != word1_idx && answer_idx != word2_idx {
+            let pattern1 = WordleResult::new_ultra_fast(word1_info, answer_info);
+            
+            // Quick check if word2 would be eliminated by pattern1
+            let mut remaining_matches_word2 = true;
+            
+            // Quick check if word2 matches the pattern constraints
+            for i in 0..5 {
+                let pattern1_state = (pattern1 >> (i * 2)) & 3;
+                match pattern1_state {
+                    2 => { // Green - word2 must have same letter at same position
+                        if word2_info.chars[i] != word1_info.chars[i] {
+                            remaining_matches_word2 = false;
+                            break;
+                        }
+                    }
+                    1 => { // Yellow - word2 must not have this letter at this position
+                        if word2_info.chars[i] == word1_info.chars[i] {
+                            remaining_matches_word2 = false;
+                            break;
+                        }
+                    }
+                    0 => { // Gray - word2 must not have this letter at this position
+                        if word2_info.chars[i] == word1_info.chars[i] {
+                            remaining_matches_word2 = false;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            
+            let combined_key = if remaining_matches_word2 {
+                let pattern2 = WordleResult::new_ultra_fast(word2_info, answer_info);
+                ((pattern1 as u32) << 10) | (pattern2 as u32)
+            } else {
+                (pattern1 as u32) << 10 | 1023 // Special "eliminated" marker
+            };
+            
+            *scenario_counts.entry(combined_key).or_insert(0u32) += 1;
+        }
+    }
+    
+    let mut total_remaining = 0u64;
+    for &count in scenario_counts.values() {
+        total_remaining += (count as u64) * (count as u64);
+    }
+    
+    total_remaining as f64 / (index.words.len() - 2) as f64
+}
+
 fn find_best_word_pair(words: &[String]) -> (String, String, f64) {
     let mut best_pair = (String::new(), String::new());
     let mut best_score = f64::INFINITY;
@@ -477,6 +534,45 @@ fn find_best_word_pair_fast(words: &[String]) -> (String, String, f64) {
         .unwrap();
     
     (sample_words[best_i].clone(), sample_words[best_j].clone(), best_score)
+}
+
+fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
+    println!("Building word index...");
+    let index = WordIndex::new(words);
+    
+    let sample_size = std::cmp::min(200, words.len()); // Smaller sample for reasonable speed
+    let total = sample_size * (sample_size - 1) / 2;
+    
+    println!("Analyzing {} word pairs with ultra-fast algorithm (sample of {} words)...", total, sample_size);
+    
+    let pairs: Vec<(usize, usize)> = (0..sample_size)
+        .flat_map(|i| (i+1..sample_size).map(move |j| (i, j)))
+        .collect();
+    
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    let progress = Arc::new(AtomicUsize::new(0));
+    
+    let results: Vec<((usize, usize), f64)> = pairs
+        .into_par_iter()
+        .map(|(i, j)| {
+            let score = analyze_word_pair_ultra_fast(i, j, &index);
+            let completed = progress.fetch_add(1, Ordering::Relaxed) + 1;
+            if completed % 1000 == 0 || completed == total {
+                println!("Progress: {}/{} ({:.1}%) word pairs analyzed", 
+                    completed, total, (completed as f64 / total as f64) * 100.0);
+            }
+            ((i, j), score)
+        })
+        .collect();
+    
+    let ((best_i, best_j), best_score) = results
+        .into_iter()
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+        .unwrap();
+    
+    println!("Best word pair found: {} + {} with score {:.2}", words[best_i], words[best_j], best_score);
+    (words[best_i].clone(), words[best_j].clone(), best_score)
 }
 
 fn analyze_word_sequence(sequence: &[String], words: &[String]) -> f64 {
@@ -582,7 +678,7 @@ fn main() {
             println!("Analysis completed in {:.2} seconds", duration.as_secs_f64());
         } else if n == 2 {
             let (word1, word2, pair_score) = if words.len() > 1000 {
-                find_best_word_pair_fast(&words)
+                find_best_word_pair_ultra_fast(&words)
             } else {
                 find_best_word_pair(&words)
             };
