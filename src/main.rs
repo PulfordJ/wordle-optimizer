@@ -163,6 +163,35 @@ impl WordleResult {
         WordleResult { states }
     }
     
+    fn new_ultra_fast(guess_info: &WordInfo, answer_info: &WordInfo) -> PatternKey {
+        let mut key = 0u16;
+        let mut answer_char_counts = answer_info.char_counts;
+        
+        for i in 0..5 {
+            let guess_letter = guess_info.chars[i];
+            if guess_letter == answer_info.chars[i] {
+                key |= 2 << (i * 2);
+                let letter_idx = (guess_letter as u8 - b'A') as usize;
+                if letter_idx < 26 {
+                    answer_char_counts[letter_idx] -= 1;
+                }
+            }
+        }
+        
+        for i in 0..5 {
+            if (key >> (i * 2)) & 3 == 0 {
+                let guess_letter = guess_info.chars[i];
+                let letter_idx = (guess_letter as u8 - b'A') as usize;
+                if letter_idx < 26 && answer_char_counts[letter_idx] > 0 {
+                    key |= 1 << (i * 2);
+                    answer_char_counts[letter_idx] -= 1;
+                }
+            }
+        }
+        
+        key
+    }
+    
     fn to_pattern_key(&self) -> PatternKey {
         let mut key = 0u16;
         for (i, &state) in self.states.iter().enumerate() {
@@ -281,6 +310,27 @@ fn analyze_word_fast(guess_idx: usize, index: &WordIndex) -> f64 {
     total_remaining as f64 / (index.words.len() - 1) as f64
 }
 
+fn analyze_word_ultra_fast(guess_idx: usize, index: &WordIndex) -> f64 {
+    let mut pattern_counts = [0u32; 1024];
+    let guess_info = &index.words[guess_idx];
+    
+    for (answer_idx, answer_info) in index.words.iter().enumerate() {
+        if answer_idx != guess_idx {
+            let key = WordleResult::new_ultra_fast(guess_info, answer_info);
+            pattern_counts[key as usize] += 1;
+        }
+    }
+    
+    let mut total_remaining = 0u64;
+    for &count in pattern_counts.iter() {
+        if count > 0 {
+            total_remaining += (count as u64) * (count as u64);
+        }
+    }
+    
+    total_remaining as f64 / (index.words.len() - 1) as f64
+}
+
 fn find_best_single_word(words: &[String]) -> (String, f64) {
     let mut best_word = String::new();
     let mut best_score = f64::INFINITY;
@@ -320,6 +370,25 @@ fn find_best_single_word_fast(words: &[String]) -> (String, f64) {
         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
         .unwrap();
     
+    (words[best_idx].clone(), best_score)
+}
+
+fn find_best_single_word_ultra_fast(words: &[String]) -> (String, f64) {
+    println!("Building word index...");
+    let index = WordIndex::new(words);
+    println!("Index built. Analyzing {} single words with ultra-fast algorithm and parallel processing...", words.len());
+    
+    let results: Vec<(usize, f64)> = (0..index.words.len())
+        .into_par_iter()
+        .map(|i| (i, analyze_word_ultra_fast(i, &index)))
+        .collect();
+    
+    let (best_idx, best_score) = results
+        .into_iter()
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+        .unwrap();
+    
+    println!("Best word found: {} with score {:.2}", words[best_idx], best_score);
     (words[best_idx].clone(), best_score)
 }
 
@@ -504,7 +573,7 @@ fn main() {
         
         if n == 1 {
             let (best_word, best_score) = if words.len() > 1000 {
-                find_best_single_word_fast(&words)
+                find_best_single_word_ultra_fast(&words)
             } else {
                 find_best_single_word(&words)
             };
