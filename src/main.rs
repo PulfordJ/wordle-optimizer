@@ -1,12 +1,102 @@
 use std::collections::HashMap;
 use std::fs;
 use std::time::Instant;
+use rayon::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum LetterState {
     Green,
     Yellow,
     Gray,
+}
+
+type PatternKey = u16;
+
+#[derive(Clone)]
+struct WordInfo {
+    chars: [char; 5],
+    char_counts: [u8; 26],
+    char_positions: [u32; 26],
+}
+
+impl WordInfo {
+    fn new(word: &str) -> Self {
+        let chars: Vec<char> = word.chars().collect();
+        let mut char_array = [' '; 5];
+        let mut char_counts = [0u8; 26];
+        let mut char_positions = [0u32; 26];
+        
+        for (i, &ch) in chars.iter().enumerate() {
+            char_array[i] = ch;
+            let idx = (ch as u8 - b'A') as usize;
+            if idx < 26 {
+                char_counts[idx] += 1;
+                char_positions[idx] |= 1 << i;
+            }
+        }
+        
+        WordInfo {
+            chars: char_array,
+            char_counts,
+            char_positions,
+        }
+    }
+    
+    fn has_letter_at(&self, letter: char, pos: usize) -> bool {
+        self.chars[pos] == letter
+    }
+    
+    fn has_letter(&self, letter: char) -> bool {
+        let idx = (letter as u8 - b'A') as usize;
+        idx < 26 && self.char_counts[idx] > 0
+    }
+    
+    fn letter_count(&self, letter: char) -> u8 {
+        let idx = (letter as u8 - b'A') as usize;
+        if idx < 26 { self.char_counts[idx] } else { 0 }
+    }
+}
+
+struct WordIndex {
+    words: Vec<WordInfo>,
+    by_letter_at_pos: [[Vec<usize>; 26]; 5],
+    by_letter_anywhere: [Vec<usize>; 26],
+    without_letter: [Vec<usize>; 26],
+}
+
+impl WordIndex {
+    fn new(word_strings: &[String]) -> Self {
+        let words: Vec<WordInfo> = word_strings.iter().map(|w| WordInfo::new(w)).collect();
+        
+        let mut by_letter_at_pos: [[Vec<usize>; 26]; 5] = Default::default();
+        let mut by_letter_anywhere: [Vec<usize>; 26] = Default::default();
+        let mut without_letter: [Vec<usize>; 26] = Default::default();
+        
+        for (word_idx, word_info) in words.iter().enumerate() {
+            for pos in 0..5 {
+                let ch = word_info.chars[pos];
+                let letter_idx = (ch as u8 - b'A') as usize;
+                if letter_idx < 26 {
+                    by_letter_at_pos[pos][letter_idx].push(word_idx);
+                }
+            }
+            
+            for letter_idx in 0..26 {
+                if word_info.char_counts[letter_idx] > 0 {
+                    by_letter_anywhere[letter_idx].push(word_idx);
+                } else {
+                    without_letter[letter_idx].push(word_idx);
+                }
+            }
+        }
+        
+        WordIndex {
+            words,
+            by_letter_at_pos,
+            by_letter_anywhere,
+            without_letter,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -44,6 +134,46 @@ impl WordleResult {
         }
         
         WordleResult { states }
+    }
+    
+    fn new_fast(guess_info: &WordInfo, answer_info: &WordInfo) -> Self {
+        let mut states = [LetterState::Gray; 5];
+        let mut answer_char_counts = answer_info.char_counts.clone();
+        
+        for i in 0..5 {
+            if guess_info.chars[i] == answer_info.chars[i] {
+                states[i] = LetterState::Green;
+                let letter_idx = (guess_info.chars[i] as u8 - b'A') as usize;
+                if letter_idx < 26 {
+                    answer_char_counts[letter_idx] -= 1;
+                }
+            }
+        }
+        
+        for i in 0..5 {
+            if states[i] == LetterState::Gray {
+                let letter_idx = (guess_info.chars[i] as u8 - b'A') as usize;
+                if letter_idx < 26 && answer_char_counts[letter_idx] > 0 {
+                    states[i] = LetterState::Yellow;
+                    answer_char_counts[letter_idx] -= 1;
+                }
+            }
+        }
+        
+        WordleResult { states }
+    }
+    
+    fn to_pattern_key(&self) -> PatternKey {
+        let mut key = 0u16;
+        for (i, &state) in self.states.iter().enumerate() {
+            let bits = match state {
+                LetterState::Gray => 0,
+                LetterState::Yellow => 1,
+                LetterState::Green => 2,
+            };
+            key |= bits << (i * 2);
+        }
+        key
     }
 }
 
@@ -131,6 +261,26 @@ fn analyze_word(word: &str, words: &[String]) -> f64 {
     total_remaining as f64 / (words.len() - 1) as f64
 }
 
+fn analyze_word_fast(guess_idx: usize, index: &WordIndex) -> f64 {
+    let mut pattern_counts = HashMap::new();
+    let guess_info = &index.words[guess_idx];
+    
+    for (answer_idx, answer_info) in index.words.iter().enumerate() {
+        if answer_idx != guess_idx {
+            let pattern = WordleResult::new_fast(guess_info, answer_info);
+            let key = pattern.to_pattern_key();
+            *pattern_counts.entry(key).or_insert(0) += 1;
+        }
+    }
+    
+    let mut total_remaining = 0;
+    for count in pattern_counts.values() {
+        total_remaining += count * count;
+    }
+    
+    total_remaining as f64 / (index.words.len() - 1) as f64
+}
+
 fn find_best_single_word(words: &[String]) -> (String, f64) {
     let mut best_word = String::new();
     let mut best_score = f64::INFINITY;
@@ -153,6 +303,24 @@ fn find_best_single_word(words: &[String]) -> (String, f64) {
     }
     
     (best_word, best_score)
+}
+
+fn find_best_single_word_fast(words: &[String]) -> (String, f64) {
+    println!("Building word index...");
+    let index = WordIndex::new(words);
+    println!("Index built. Analyzing {} single words with parallel processing...", words.len());
+    
+    let results: Vec<(usize, f64)> = (0..index.words.len())
+        .into_par_iter()
+        .map(|i| (i, analyze_word_fast(i, &index)))
+        .collect();
+    
+    let (best_idx, best_score) = results
+        .into_iter()
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+        .unwrap();
+    
+    (words[best_idx].clone(), best_score)
 }
 
 fn analyze_word_pair(word1: &str, word2: &str, words: &[String]) -> f64 {
@@ -211,6 +379,35 @@ fn find_best_word_pair(words: &[String]) -> (String, String, f64) {
     }
     
     (best_pair.0, best_pair.1, best_score)
+}
+
+fn find_best_word_pair_fast(words: &[String]) -> (String, String, f64) {
+    let sample_size = std::cmp::min(500, words.len());
+    let sample_words: Vec<String> = words.iter().take(sample_size).cloned().collect();
+    
+    println!("Using sample of {} words for pair analysis (full analysis would take too long)", sample_size);
+    let total = sample_size * (sample_size - 1) / 2;
+    
+    let pairs: Vec<(usize, usize)> = (0..sample_size)
+        .flat_map(|i| (i+1..sample_size).map(move |j| (i, j)))
+        .collect();
+    
+    println!("Analyzing {} word pairs with parallel processing...", total);
+    
+    let results: Vec<((usize, usize), f64)> = pairs
+        .into_par_iter()
+        .map(|(i, j)| {
+            let score = analyze_word_pair(&sample_words[i], &sample_words[j], &sample_words);
+            ((i, j), score)
+        })
+        .collect();
+    
+    let ((best_i, best_j), best_score) = results
+        .into_iter()
+        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
+        .unwrap();
+    
+    (sample_words[best_i].clone(), sample_words[best_j].clone(), best_score)
 }
 
 fn analyze_word_sequence(sequence: &[String], words: &[String]) -> f64 {
@@ -306,12 +503,20 @@ fn main() {
         let start_time = Instant::now();
         
         if n == 1 {
-            let (best_word, best_score) = find_best_single_word(&words);
+            let (best_word, best_score) = if words.len() > 1000 {
+                find_best_single_word_fast(&words)
+            } else {
+                find_best_single_word(&words)
+            };
             let duration = start_time.elapsed();
             println!("Best single word: {} (average remaining: {:.2})", best_word, best_score);
             println!("Analysis completed in {:.2} seconds", duration.as_secs_f64());
         } else if n == 2 {
-            let (word1, word2, pair_score) = find_best_word_pair(&words);
+            let (word1, word2, pair_score) = if words.len() > 1000 {
+                find_best_word_pair_fast(&words)
+            } else {
+                find_best_word_pair(&words)
+            };
             let duration = start_time.elapsed();
             println!("Best word pair: {} + {} (average remaining: {:.2})", word1, word2, pair_score);
             println!("Analysis completed in {:.2} seconds", duration.as_secs_f64());
