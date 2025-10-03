@@ -581,11 +581,21 @@ fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
     let start_time = Instant::now();
     let last_progress_time = Arc::new(Mutex::new((0, start_time)));
     let current_best = Arc::new(AtomicU64::new(u64::MAX));
+    let best_pair = Arc::new(Mutex::new((0, 0, f64::INFINITY))); // (i, j, score)
     
     let results: Vec<((usize, usize), f64)> = pairs
         .into_par_iter()
         .map(|(i, j)| {
             let score = analyze_word_pair_ultra_fast(i, j, &index, &current_best);
+            
+            // Update best pair if this score is better and finite
+            if score.is_finite() {
+                let mut best = best_pair.lock().unwrap();
+                if score < best.2 {
+                    *best = (i, j, score);
+                }
+            }
+            
             let completed = progress.fetch_add(1, Ordering::Relaxed) + 1;
             if completed % 1000 == 0 || completed == total {
                 let now = Instant::now();
@@ -616,9 +626,17 @@ fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
                 let completion_local = chrono::DateTime::from_timestamp(completion_datetime as i64, 0)
                     .unwrap().format("%Y-%m-%d %H:%M:%S");
                 
-                println!("Progress: {}/{} ({:.1}%) word pairs analyzed - Est. completion: {} ({:.1}s remaining, {:.1} pairs/s)", 
+                // Get current best pair
+                let best = best_pair.lock().unwrap();
+                let best_info = if best.2.is_finite() {
+                    format!(" - Best: {} + {} ({:.2})", words[best.0], words[best.1], best.2)
+                } else {
+                    " - Best: (none yet)".to_string()
+                };
+                
+                println!("Progress: {}/{} ({:.1}%) word pairs analyzed - Est. completion: {} ({:.1}s remaining, {:.1} pairs/s){}", 
                     completed, total, (completed as f64 / total as f64) * 100.0,
-                    completion_local, estimated_remaining_seconds, pairs_per_second);
+                    completion_local, estimated_remaining_seconds, pairs_per_second, best_info);
             }
             ((i, j), score)
         })
