@@ -552,6 +552,7 @@ fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     let progress = Arc::new(AtomicUsize::new(0));
+    let start_time = Instant::now();
     
     let results: Vec<((usize, usize), f64)> = pairs
         .into_par_iter()
@@ -559,8 +560,23 @@ fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
             let score = analyze_word_pair_ultra_fast(i, j, &index);
             let completed = progress.fetch_add(1, Ordering::Relaxed) + 1;
             if completed % 1000 == 0 || completed == total {
-                println!("Progress: {}/{} ({:.1}%) word pairs analyzed", 
-                    completed, total, (completed as f64 / total as f64) * 100.0);
+                let elapsed = start_time.elapsed().as_secs_f64();
+                let pairs_per_second = completed as f64 / elapsed;
+                let remaining_pairs = total - completed;
+                let estimated_remaining_seconds = remaining_pairs as f64 / pairs_per_second;
+                
+                let now = std::time::SystemTime::now();
+                let completion_time = now + std::time::Duration::from_secs_f64(estimated_remaining_seconds);
+                let completion_datetime = completion_time.duration_since(std::time::UNIX_EPOCH)
+                    .unwrap().as_secs();
+                
+                // Format as local time with date
+                let completion_local = chrono::DateTime::from_timestamp(completion_datetime as i64, 0)
+                    .unwrap().format("%Y-%m-%d %H:%M:%S");
+                
+                println!("Progress: {}/{} ({:.1}%) word pairs analyzed - Est. completion: {} ({:.1}s remaining)", 
+                    completed, total, (completed as f64 / total as f64) * 100.0,
+                    completion_local, estimated_remaining_seconds);
             }
             ((i, j), score)
         })
