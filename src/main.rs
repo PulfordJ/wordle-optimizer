@@ -540,7 +540,7 @@ fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
     println!("Building word index...");
     let index = WordIndex::new(words);
     
-    let sample_size = std::cmp::min(200, words.len()); // Smaller sample for reasonable speed
+    let sample_size = words.len(); // Smaller sample for reasonable speed
     let total = sample_size * (sample_size - 1) / 2;
     
     println!("Analyzing {} word pairs with ultra-fast algorithm (sample of {} words)...", total, sample_size);
