@@ -419,10 +419,12 @@ fn analyze_word_pair(word1: &str, word2: &str, words: &[String]) -> f64 {
     total_remaining as f64 / (words.len() - 2) as f64
 }
 
-fn analyze_word_pair_ultra_fast(word1_idx: usize, word2_idx: usize, index: &WordIndex) -> f64 {
+fn analyze_word_pair_ultra_fast(word1_idx: usize, word2_idx: usize, index: &WordIndex, current_best: &std::sync::atomic::AtomicU64) -> f64 {
     let mut scenario_counts = HashMap::new();
     let word1_info = &index.words[word1_idx];
     let word2_info = &index.words[word2_idx];
+    let mut processed_answers = 0;
+    let total_answers = index.words.len() - 2;
     
     for (answer_idx, answer_info) in index.words.iter().enumerate() {
         if answer_idx != word1_idx && answer_idx != word2_idx {
@@ -465,6 +467,24 @@ fn analyze_word_pair_ultra_fast(word1_idx: usize, word2_idx: usize, index: &Word
             };
             
             *scenario_counts.entry(combined_key).or_insert(0u32) += 1;
+            processed_answers += 1;
+            
+            // Check every 1000 answers for early termination
+            if processed_answers % 1000 == 0 {
+                let partial_score: u64 = scenario_counts.values()
+                    .map(|&count| (count as u64) * (count as u64))
+                    .sum();
+                
+                // Conservative lower bound: assume remaining answers create singleton groups
+                let remaining_answers = total_answers - processed_answers;
+                let min_additional_score = remaining_answers as u64; // Each remaining adds ≥1
+                let estimated_minimum_sum = partial_score + min_additional_score;
+                
+                let current_best_sum = current_best.load(std::sync::atomic::Ordering::Relaxed);
+                if current_best_sum < u64::MAX && estimated_minimum_sum >= current_best_sum {
+                    return f64::INFINITY; // Even best-case scenario can't beat current best
+                }
+            }
         }
     }
     
@@ -473,7 +493,12 @@ fn analyze_word_pair_ultra_fast(word1_idx: usize, word2_idx: usize, index: &Word
         total_remaining += (count as u64) * (count as u64);
     }
     
-    total_remaining as f64 / (index.words.len() - 2) as f64
+    let final_score = total_remaining as f64 / (index.words.len() - 2) as f64;
+    
+    // Update global best with raw sum-of-squares (for consistent comparison)
+    current_best.fetch_min(total_remaining, std::sync::atomic::Ordering::Relaxed);
+    
+    final_score
 }
 
 fn find_best_word_pair(words: &[String]) -> (String, String, f64) {
@@ -549,17 +574,18 @@ fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
         .flat_map(|i| (i+1..sample_size).map(move |j| (i, j)))
         .collect();
     
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, AtomicU64, Ordering};
     use std::sync::Arc;
     use std::sync::Mutex;
     let progress = Arc::new(AtomicUsize::new(0));
     let start_time = Instant::now();
     let last_progress_time = Arc::new(Mutex::new((0, start_time)));
+    let current_best = Arc::new(AtomicU64::new(u64::MAX));
     
     let results: Vec<((usize, usize), f64)> = pairs
         .into_par_iter()
         .map(|(i, j)| {
-            let score = analyze_word_pair_ultra_fast(i, j, &index);
+            let score = analyze_word_pair_ultra_fast(i, j, &index, &current_best);
             let completed = progress.fetch_add(1, Ordering::Relaxed) + 1;
             if completed % 1000 == 0 || completed == total {
                 let now = Instant::now();
@@ -600,6 +626,7 @@ fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
     
     let ((best_i, best_j), best_score) = results
         .into_iter()
+        .filter(|(_, score)| score.is_finite()) // Filter out early-terminated pairs
         .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
         .unwrap();
     
