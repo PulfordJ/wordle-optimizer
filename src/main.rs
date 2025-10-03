@@ -551,8 +551,10 @@ fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
     
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
+    use std::sync::Mutex;
     let progress = Arc::new(AtomicUsize::new(0));
     let start_time = Instant::now();
+    let last_progress_time = Arc::new(Mutex::new((0, start_time)));
     
     let results: Vec<((usize, usize), f64)> = pairs
         .into_par_iter()
@@ -560,13 +562,27 @@ fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
             let score = analyze_word_pair_ultra_fast(i, j, &index);
             let completed = progress.fetch_add(1, Ordering::Relaxed) + 1;
             if completed % 1000 == 0 || completed == total {
-                let elapsed = start_time.elapsed().as_secs_f64();
-                let pairs_per_second = completed as f64 / elapsed;
+                let now = Instant::now();
+                let mut last_data = last_progress_time.lock().unwrap();
+                let (last_count, last_time) = *last_data;
+                
+                // Use recent speed for better estimation
+                let recent_pairs = completed - last_count;
+                let recent_elapsed = now.duration_since(last_time).as_secs_f64();
+                let pairs_per_second = if recent_elapsed > 0.0 {
+                    recent_pairs as f64 / recent_elapsed
+                } else {
+                    completed as f64 / start_time.elapsed().as_secs_f64()
+                };
+                
+                *last_data = (completed, now);
+                drop(last_data);
+                
                 let remaining_pairs = total - completed;
                 let estimated_remaining_seconds = remaining_pairs as f64 / pairs_per_second;
                 
-                let now = std::time::SystemTime::now();
-                let completion_time = now + std::time::Duration::from_secs_f64(estimated_remaining_seconds);
+                let system_now = std::time::SystemTime::now();
+                let completion_time = system_now + std::time::Duration::from_secs_f64(estimated_remaining_seconds);
                 let completion_datetime = completion_time.duration_since(std::time::UNIX_EPOCH)
                     .unwrap().as_secs();
                 
@@ -574,9 +590,9 @@ fn find_best_word_pair_ultra_fast(words: &[String]) -> (String, String, f64) {
                 let completion_local = chrono::DateTime::from_timestamp(completion_datetime as i64, 0)
                     .unwrap().format("%Y-%m-%d %H:%M:%S");
                 
-                println!("Progress: {}/{} ({:.1}%) word pairs analyzed - Est. completion: {} ({:.1}s remaining)", 
+                println!("Progress: {}/{} ({:.1}%) word pairs analyzed - Est. completion: {} ({:.1}s remaining, {:.1} pairs/s)", 
                     completed, total, (completed as f64 / total as f64) * 100.0,
-                    completion_local, estimated_remaining_seconds);
+                    completion_local, estimated_remaining_seconds, pairs_per_second);
             }
             ((i, j), score)
         })
