@@ -373,22 +373,30 @@ fn find_best_single_word_fast(words: &[String]) -> (String, f64) {
     (words[best_idx].clone(), best_score)
 }
 
-fn find_best_single_word_ultra_fast(words: &[String]) -> (String, f64) {
+fn find_best_single_word_ultra_fast(words: &[String], top_n: Option<usize>) -> (String, f64) {
     println!("Building word index...");
     let index = WordIndex::new(words);
     println!("Index built. Analyzing {} single words with ultra-fast algorithm and parallel processing...", words.len());
     
-    let results: Vec<(usize, f64)> = (0..index.words.len())
+    let mut results: Vec<(usize, f64)> = (0..index.words.len())
         .into_par_iter()
         .map(|i| (i, analyze_word_ultra_fast(i, &index)))
         .collect();
     
-    let (best_idx, best_score) = results
-        .into_iter()
-        .min_by(|a, b| a.1.partial_cmp(&b.1).unwrap())
-        .unwrap();
+    // Sort results by score (best first)
+    results.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap());
     
+    let (best_idx, best_score) = results[0];
     println!("Best word found: {} with score {:.2}", words[best_idx], best_score);
+    
+    // Print top N words if requested
+    if let Some(n) = top_n {
+        println!("\nTop {} single words:", n.min(results.len()));
+        for (rank, (idx, score)) in results.iter().take(n).enumerate() {
+            println!("{}. {} (score: {:.2})", rank + 1, words[*idx], score);
+        }
+    }
+    
     (words[best_idx].clone(), best_score)
 }
 
@@ -735,6 +743,12 @@ fn main() {
         2
     };
     
+    // Parse --top-n flag
+    let top_n = args.iter()
+        .position(|arg| arg == "--top")
+        .and_then(|pos| args.get(pos + 1))
+        .and_then(|n| n.parse().ok());
+    
     println!("Loading Wordle word list...");
     let words = load_words();
     println!("Loaded {} words", words.len());
@@ -746,7 +760,7 @@ fn main() {
         
         if n == 1 {
             let (best_word, best_score) = if words.len() > 1000 {
-                find_best_single_word_ultra_fast(&words)
+                find_best_single_word_ultra_fast(&words, top_n)
             } else {
                 find_best_single_word(&words)
             };
@@ -784,6 +798,8 @@ fn main() {
     
     println!("\n{}", "=".repeat(50));
     println!("Analysis complete!");
-    println!("Usage: {} <max_sequence_length>", args[0]);
+    println!("Usage: {} <max_sequence_length> [--top N]", args[0]);
+    println!("  <max_sequence_length>: Maximum number of words to analyze (default: 2)");
+    println!("  --top N: Show top N single words (only for single word analysis)");
     println!("Note: Sequences longer than 2 words use a sample for performance.");
 }
